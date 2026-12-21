@@ -1,4 +1,4 @@
-.PHONY: bundle generate
+.PHONY: bundle generate build push bundle-build bundle-push preflight
 
 # Project settings
 PROJECT_NAME := intel-tdx-dcap-operator
@@ -9,7 +9,7 @@ CHANNELS ?= stable
 DEFAULT_CHANNEL ?= stable
 BUNDLE_METADATA_OPTS ?= --channels=$(CHANNELS) --default-channel=$(DEFAULT_CHANNEL)
 KUSTOMIZE_DIR := deployment/manifests
-BUNDLE_DIR := deployment/bundle
+BUNDLE_DIR ?= deployment/bundle
 
 CRD_FILE := deployment/crd/tdxquotegenerationservice-crd.yaml
 
@@ -32,6 +32,7 @@ _USE_IMAGE_DIGESTS_FLAG = $(if $(filter 1,$(USE_IMAGE_DIGESTS)),--use-image-dige
 #   make bundle VERSION=0.1.0 REGISTRY=ghcr.io/intel USE_IMAGE_DIGESTS=1
 #
 # Requires: operator-sdk, kustomize
+bundle: SHELL := /bin/bash
 bundle:
 	# Regenerate CSV base from RBAC markers before applying image overrides.
 	operator-sdk generate kustomize manifests \
@@ -45,12 +46,34 @@ bundle:
 		$(KUSTOMIZE_DIR)/patches/qgs-env.yaml.tmpl \
 		> $(KUSTOMIZE_DIR)/patches/qgs-env.yaml
 	# Build and generate bundle. Use USE_IMAGE_DIGESTS=1 for release builds.
-	kustomize build $(KUSTOMIZE_DIR) | operator-sdk generate bundle \
+	set -o pipefail; kustomize build $(KUSTOMIZE_DIR) | operator-sdk generate bundle \
 		$(_USE_IMAGE_DIGESTS_FLAG) \
 		--version=$(VERSION) \
 		--package=$(PROJECT_NAME) \
-		--output-dir=$(BUNDLE_DIR) \
+		--output-dir="$(BUNDLE_DIR)" \
 		--overwrite \
 		--extra-service-accounts intel-tdx-dcap-qgs \
 		$(BUNDLE_METADATA_OPTS)
-	operator-sdk bundle validate $(BUNDLE_DIR)
+	operator-sdk bundle validate "$(BUNDLE_DIR)"
+
+BUNDLE_IMAGE ?= $(REGISTRY)/$(PROJECT_NAME)-bundle:v$(VERSION)
+
+# Release helpers. Example for a staging registry:
+#   make build push bundle bundle-build bundle-push VERSION=0.28.0 REGISTRY=quay.io/example-org USE_IMAGE_DIGESTS=1
+build:
+	podman build -t $(OPERATOR_IMAGE) -f ../../build/operator/ubi.Dockerfile ../..
+	podman build -t $(QGS_IMAGE) -f ../../build/tdx-qgs/ubi.Dockerfile ../..
+
+push:
+	podman push $(OPERATOR_IMAGE)
+	podman push $(QGS_IMAGE)
+
+bundle-build:
+	podman build -t $(BUNDLE_IMAGE) -f bundle.Dockerfile .
+
+bundle-push:
+	podman push $(BUNDLE_IMAGE)
+
+# PREFLIGHT_MODE=test (default) or publish; see README.md.
+preflight:
+	bash scripts/preflight.sh $(OPERATOR_IMAGE) $(QGS_IMAGE) $(BUNDLE_IMAGE) $(CURDIR)/.local/cert/$(VERSION)

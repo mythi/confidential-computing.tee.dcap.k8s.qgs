@@ -338,7 +338,7 @@ The operator can be packaged as an [OLM bundle](https://olm.operatorframework.io
 make bundle VERSION=0.1.0
 ```
 
-Generates the CSV kustomize base in `deployment/manifests/bases/`, builds the bundle via `kustomize build | operator-sdk generate bundle`, and validates it. Output is written to `deployment/bundle/`.
+Updates the Kustomize inputs in place, then generates and validates the bundle in `deployment/bundle/`. Override `BUNDLE_DIR` to write the bundle elsewhere.
 
 UI metadata (display name, description, keywords, maintainers) is stored in `deployment/manifests/bases/operator.clusterserviceversion.yaml` — edit that file to update it.
 
@@ -350,10 +350,38 @@ make bundle VERSION=1.0.0 CHANNELS=stable DEFAULT_CHANNEL=stable
 
 ### Building and pushing the bundle image
 
+From `bin/operator`, after running `make bundle`:
+
 ```bash
-docker build -f bundle.Dockerfile -t $(BUNDLE_IMG) deployment/bundle
-docker push $(BUNDLE_IMG)
+make bundle-build bundle-push BUNDLE_IMAGE=<registry>/intel-tdx-dcap-operator-bundle:v<version>
 ```
+
+`BUNDLE_IMAGE` defaults to `$(REGISTRY)/intel-tdx-dcap-operator-bundle:v$(VERSION)`. The SDK generates `bundle.Dockerfile` in `bin/operator`. For the default output directory its `COPY` paths start with `deployment/bundle/`, so the build context is `bin/operator`, not `deployment/bundle/`.
+
+### Preparing for OpenShift certification
+
+On a subscribed RHEL host, start from a clean checkout of the committed release source and log in to the staging registry with Podman. From `bin/operator`, set `VERSION` and `REGISTRY` explicitly on every command:
+
+```bash
+make build push VERSION=0.28.0 REGISTRY=quay.io/example-org
+make preflight VERSION=0.28.0 REGISTRY=quay.io/example-org
+make bundle bundle-build bundle-push VERSION=0.28.0 REGISTRY=quay.io/example-org USE_IMAGE_DIGESTS=1
+```
+
+The targets run Podman directly. `preflight` defaults to `PREFLIGHT_MODE=test`: it resolves the pushed version tags to digests with Skopeo and checks those digests without submitting. Reports are saved under `.local/cert/<version>/preflight/<mode>/`. `bundle` updates the Kustomize inputs in place; use a disposable checkout if you need to preserve your worktree.
+
+Run the [`test-staged-operator` skill](../../.agents/skills/test-staged-operator/SKILL.md) to verify that the versioned workload tags match the digests pinned in the bundle and to test the OLM lifecycle.
+
+After both lifecycle rounds and cleanups pass, export `PFLT_PYXIS_API_TOKEN` and submit the checked workload tags:
+
+```bash
+make preflight PREFLIGHT_MODE=publish VERSION=0.28.0 REGISTRY=quay.io/example-org \
+  OPERATOR_COMPONENT_ID=<operator-component-id> QGS_COMPONENT_ID=<qgs-component-id>
+```
+
+Replace the placeholders with the Partner Connect component IDs (without `ospid-`). Publish mode first resolves the tags and checks that `.local/cert/<version>/test.txt` records a passing `test-staged-operator` run for the same digests, then submits the tags so Partner Connect records them. For private staging images, set `PREFLIGHT_PULL_AUTHFILE` to a dedicated pull-only Docker auth file; Preflight sends it to Red Hat. Do not pass your normal registry login file.
+
+Publish the images separately in Partner Connect. For the `certified-operators` PR, regenerate the bundle in a disposable checkout with the published digests (`make bundle VERSION=<version> USE_IMAGE_DIGESTS=1 OPERATOR_IMAGE=<published-operator-digest-ref> QGS_IMAGE=<published-qgs-digest-ref>`) and copy only the generated `manifests/` and `metadata/` to `operators/intel-tdx-dcap-operator/<version>/`.
 
 ### Installing via OLM
 
